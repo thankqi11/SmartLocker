@@ -1,0 +1,12 @@
+<%@ page pageEncoding="UTF-8" %>
+<div class="codes">
+    <div class="pin-block">
+        <span>Mã PIN mở tủ</span>
+        <strong class="pin" data-pin>${issued.pin()}</strong>
+        <button class="button secondary" type="button" data-copy-pin>Sao chép PIN</button>
+    </div>
+    <div class="qr-block">
+        <img width="150" height="150" src="data:image/png;base64,${qrImage}" alt="Mã QR mở tủ">
+        <a class="link" href="<c:out value='${qrUrl}'/>">Dùng liên kết QR</a>
+    </div>
+</div>

@@ -1,0 +1,42 @@
+<%@ page pageEncoding="UTF-8" %>
+<section class="panel card-pad">
+    <h2>Giao dịch</h2>
+    <c:choose>
+        <c:when test="${empty payments}"><p class="muted">Chưa có giao dịch.</p></c:when>
+        <c:otherwise>
+            <ul class="activity">
+                <c:forEach var="payment" items="${payments}">
+                    <li><div><strong>${payment.type().label()}</strong>
+                        <small class="muted">${appTime.display(payment.at())}</small></div>
+                        <strong><ui:money value="${payment.amount()}"/></strong></li>
+                </c:forEach>
+            </ul>
+        </c:otherwise>
+    </c:choose>
+    <c:if test="${not empty extensions}">
+        <h3>Các lần gia hạn</h3>
+        <ul class="activity">
+            <c:forEach var="extra" items="${extensions}">
+                <li><div><strong>${appTime.display(extra.newEnd())}</strong>
+                    <small class="muted">Hạn trước đó ${appTime.display(extra.previousEnd())}</small></div>
+                    <ui:money value="${extra.fee()}"/></li>
+            </c:forEach>
+        </ul>
+    </c:if>
+</section>
+<section class="panel card-pad">
+    <h2>Nhật ký tủ</h2>
+    <c:choose>
+        <c:when test="${empty logs}"><p class="muted">Chưa có hoạt động.</p></c:when>
+        <c:otherwise>
+            <ol class="timeline">
+                <c:forEach var="log" items="${logs}">
+                    <c:set var="action" value="${log.action()}"/>
+                    <li><strong><c:out value="${actionLabels[action]}"/></strong>
+                        <small class="muted">${appTime.display(log.at())}</small>
+                        <p><c:out value="${log.detail()}"/></p></li>
+                </c:forEach>
+            </ol>
+        </c:otherwise>
+    </c:choose>
+</section>

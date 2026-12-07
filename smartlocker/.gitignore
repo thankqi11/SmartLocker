@@ -1,0 +1,15 @@
+target/
+.env
+.env.*
+!.env.example
+.idea/
+*.iml
+*.war
+*.class
+*.bak
+*.mdf
+*.ndf
+*.ldf
+*.log
+/smartlocker-war-update/
+/cap-nhat-smartlocker.cmd

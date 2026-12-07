@@ -1,0 +1,53 @@
+services:
+  db:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_PID: Developer
+      MSSQL_SA_PASSWORD: ${SMARTLOCKER_DB_PASSWORD:?Set SMARTLOCKER_DB_PASSWORD in .env}
+    volumes:
+      - sql-data:/var/opt/mssql
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -b -Q 'SELECT 1' > /dev/null"]
+      interval: 5s
+      timeout: 5s
+      start_period: 25s
+      retries: 15
+  db-init:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      MSSQL_SA_PASSWORD: ${SMARTLOCKER_DB_PASSWORD:?Set SMARTLOCKER_DB_PASSWORD in .env}
+    entrypoint: ["/bin/bash", "-ec", "exec /opt/mssql-tools18/bin/sqlcmd -S db -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -b -i /db/create-database.sql"]
+    volumes:
+      - ./database/create-database.sql:/db/create-database.sql:ro
+  app:
+    image: tomcat:10.1-jdk21-temurin
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:${SMARTLOCKER_HTTP_PORT:-8080}:8080"
+    environment:
+      SMARTLOCKER_DB_URL: "jdbc:sqlserver://db:1433;databaseName=SmartLocker;encrypt=true;trustServerCertificate=true"
+      SMARTLOCKER_DB_USER: sa
+      SMARTLOCKER_DB_PASSWORD: ${SMARTLOCKER_DB_PASSWORD:?Set SMARTLOCKER_DB_PASSWORD in .env}
+      SMARTLOCKER_ADMIN_EMAIL: ${SMARTLOCKER_ADMIN_EMAIL:-admin@smartlocker.local}
+      SMARTLOCKER_ADMIN_PASSWORD: ${SMARTLOCKER_ADMIN_PASSWORD:?Set SMARTLOCKER_ADMIN_PASSWORD in .env}
+      SMARTLOCKER_SEED_DEMO: ${SMARTLOCKER_SEED_DEMO:-true}
+      SMARTLOCKER_PUBLIC_URL: ${SMARTLOCKER_PUBLIC_URL:-}
+      SMARTLOCKER_PAYMENT_MODE: ${SMARTLOCKER_PAYMENT_MODE:-demo}
+      PAYOS_CLIENT_ID: ${PAYOS_CLIENT_ID:-}
+      PAYOS_API_KEY: ${PAYOS_API_KEY:-}
+      PAYOS_CHECKSUM_KEY: ${PAYOS_CHECKSUM_KEY:-}
+    volumes:
+      - type: bind
+        source: ${SMARTLOCKER_WAR:-./target/smartlocker.war}
+        target: /usr/local/tomcat/webapps/smartlocker.war
+        read_only: true
+        bind:
+          create_host_path: false
+volumes:
+  sql-data:

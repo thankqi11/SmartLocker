@@ -1,0 +1,13 @@
+<%@ page pageEncoding="UTF-8" %>
+<div class="auth-art" aria-hidden="true">
+    <div class="art-lockers">
+        <span></span><span></span><span></span>
+        <span></span><span></span><span></span>
+        <span></span><span></span><span></span>
+        <span class="art-highlight"></span>
+    </div>
+    <div class="art-caption">
+        <h2>Thuê ngăn tủ<br>theo giờ.</h2>
+        <p>Chọn khung giờ phù hợp. Mở tủ bằng PIN hoặc QR.</p>
+    </div>
+</div>

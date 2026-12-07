@@ -1,0 +1,13 @@
+<%@ page pageEncoding="UTF-8" %>
+<dl class="facts">
+    <div><dt>Khu vực</dt><dd><c:out value="${booking.area()}"/></dd></div>
+    <div><dt>Kích cỡ tủ</dt><dd><ui:size value="${booking.size()}"/></dd></div>
+    <div><dt>Bắt đầu</dt><dd>${appTime.display(booking.start())}</dd></div>
+    <div><dt>Kết thúc dự kiến</dt><dd>${appTime.display(booking.end())}</dd></div>
+    <c:if test="${not empty booking.closed()}">
+        <div><dt>Thời điểm đóng đơn</dt><dd>${appTime.display(booking.closed())}</dd></div>
+    </c:if>
+    <div><dt>Đơn giá thuê</dt><dd><ui:money value="${booking.rate()}"/> / giờ</dd></div>
+    <div><dt>Đơn giá quá hạn</dt><dd><ui:money value="${booking.overdueRate()}"/> / giờ</dd></div>
+    <div><dt>Tổng tiền thuê</dt><dd><strong><ui:money value="${booking.total()}"/></strong></dd></div>
+</dl>
