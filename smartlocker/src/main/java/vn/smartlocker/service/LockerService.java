@@ -3,6 +3,7 @@ package vn.smartlocker.service;
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.DuplicateKeyException;
@@ -17,7 +18,6 @@ import vn.smartlocker.model.Models.LockerStatus;
 
 @Service
 public class LockerService {
-    private static final BigDecimal MAX_RATE = new BigDecimal("99999999.99");
     private final LockerDao lockers;
     private final BookingDao bookings;
     private final BankPaymentDao bank;
@@ -89,13 +89,19 @@ public class LockerService {
         selected.forEach(lockers::archive);
     }
 
-    public void rates(int type, BigDecimal price, BigDecimal overdue) {
-        if (price.signum() <= 0 || overdue.signum() < 0 || price.scale() > 2 || overdue.scale() > 2
-                || price.compareTo(MAX_RATE) > 0 || overdue.compareTo(MAX_RATE) > 0) {
-            throw new BusinessException("Đơn giá không hợp lệ. Vui lòng nhập tối đa hai chữ số thập phân.");
-        }
-        if (lockers.rates(type, price, overdue) == 0) {
-            throw new BusinessException("Không tìm thấy loại tủ.");
+    @Transactional
+    public void updateRates(Map<String, String> fields) {
+        for (var type : lockers.types()) {
+            String price = fields.getOrDefault("price-" + type.id(), "").strip();
+            String previous = fields.get("previous-" + type.id());
+            if (price.equals(previous)) continue;
+            if (!price.matches("[1-9][0-9]{0,7}")) {
+                throw new BusinessException("Đơn giá cỡ " + type.name() + " phải là số nguyên từ 1 đến 99.999.999 đồng.");
+            }
+            if (!type.rate().stripTrailingZeros().toPlainString().equals(previous)
+                    || lockers.updateRate(type.id(), type.rate(), new BigDecimal(price)) != 1) {
+                throw new BusinessException("Giá cỡ " + type.name() + " đã thay đổi. Hãy kiểm tra bảng giá và lưu lại.");
+            }
         }
     }
 

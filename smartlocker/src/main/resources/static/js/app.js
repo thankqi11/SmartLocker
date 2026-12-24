@@ -181,29 +181,69 @@ function readQr() {
 readQr();
 window.addEventListener("hashchange", readQr);
 
+function updateRentalTimers(now) {
+    let refresh = false;
+    for (const timer of document.querySelectorAll(".rental-time")) {
+        const start = Number(timer.dataset.start);
+        const end = Number(timer.dataset.end);
+        const waiting = now < start;
+        const expired = now >= end;
+        const phase = waiting ? "waiting" : expired ? "expired" : end - now <= 600000 ? "soon" : "active";
+        // Ask the server once at expiry to re-evaluate the status and the current filter.
+        if (expired && timer.dataset.phase && timer.dataset.phase !== phase) refresh = true;
+        timer.dataset.phase = phase;
+        if (expired && timer.dataset.inUse !== "true") {
+            timer.textContent = "Đã hết thời gian nhận tủ";
+            continue;
+        }
+        const seconds = expired ? Math.floor((now - end) / 1000) : Math.ceil(((waiting ? start : end) - now) / 1000);
+        const days = Math.floor(seconds / 86400);
+        const duration = [Math.floor(seconds / 3600) % 24, Math.floor(seconds / 60) % 60, seconds % 60]
+            .map(value => String(value).padStart(2, "0")).join(":");
+        const label = waiting ? "Bắt đầu sau" : expired ? "Quá hạn" : "Còn lại";
+        timer.textContent = label + " " + (days ? days + " ngày " : "") + duration;
+    }
+    if (refresh) window.refreshDoors?.();
+}
+
 const clock = document.querySelector("[data-clock]");
 if (clock) {
-    const browserTime = Date.now();
-    const serverTime = Number(clock.dataset.clockMillis);
+    let offset = Number(clock.dataset.clockMillis) - Date.now();
+    let formatter;
     try {
-        const formatter = new Intl.DateTimeFormat("vi-VN", {
+        formatter = new Intl.DateTimeFormat("vi-VN", {
             timeZone: clock.dataset.clockZone,
             hourCycle: "h23",
             hour: "2-digit",
             minute: "2-digit",
             second: "2-digit"
         });
-        const tick = () => {
-            clock.textContent = formatter.format(serverTime + Date.now() - browserTime);
-        };
-        tick();
-        window.setInterval(tick, 1000);
     } catch (error) {
         if (!(error instanceof RangeError)) {
             throw error;
         }
         // Keep the server-rendered time when this browser cannot format the configured zone.
     }
+    const rentals = document.querySelector(".rental-list");
+    const tick = () => {
+        const now = Date.now() + offset;
+        if (formatter) clock.textContent = formatter.format(now);
+        if (rentals) updateRentalTimers(now);
+    };
+    if (rentals) {
+        document.addEventListener("rentalsUpdated", event => {
+            if (Number.isFinite(event.detail)) offset = event.detail - Date.now();
+            tick();
+        });
+        document.addEventListener("visibilitychange", () => {
+            if (!document.hidden) {
+                tick();
+                window.refreshDoors?.();
+            }
+        });
+    }
+    tick();
+    window.setInterval(tick, 1000);
 }
 
 const paymentForm = document.querySelector("[data-payment-status]");
@@ -306,4 +346,64 @@ document.querySelectorAll("[data-duration]").forEach(picker => {
     }));
     input.addEventListener("input", updateDuration);
     updateDuration();
+});
+
+(() => {
+    const entry = document.getElementById('guestEntry');
+    if (entry) {
+        const match = /^#(claim|resume)=([a-f0-9-]{36})$/.exec(location.hash);
+        if (!match) return;
+        const resume = match[1] === 'resume';
+        entry.action = new URL(match[1], entry.action);
+        entry.elements.namedItem('key').value = match[2];
+        document.getElementById('guestTitle').textContent = resume ? 'Mở lại đơn thuê' : 'Tiếp nhận yêu cầu thuê tủ';
+        document.getElementById('guestHint').textContent = resume ? 'Chỉ tiếp tục trên thiết bị cá nhân.' :
+            'Mã chỉ dùng được một lần. Bấm tiếp tục để xem thông tin và thanh toán trên điện thoại.';
+        entry.hidden = false;
+        history.replaceState(null, '', location.pathname);
+    }
+    const form = document.querySelector('[data-otp]');
+    if (!form) return;
+    const output = form.querySelector('output'), button = form.querySelector('button');
+    let timer, generation = 0;
+    const hide = () => {
+        generation++;
+        clearInterval(timer);
+        output.textContent = '';
+        button.textContent = 'Lấy OTP';
+    };
+    form.onsubmit = async e => {
+        e.preventDefault();
+        if (output.textContent) return hide();
+        const current = ++generation;
+        button.disabled = true;
+        try {
+            const res = await fetch(form.action, {method:'POST',body:new URLSearchParams(new FormData(form))});
+            const data = await res.json();
+            if (generation !== current) return;
+            button.textContent = 'Ẩn mã';
+            if (!res.ok) {output.textContent = data.error; button.textContent = 'Đóng'; return;}
+            const end = Date.now() + 180000;
+            const draw = () => {
+                const left = Math.ceil((end - Date.now())/1000);
+                if (left < 1) return hide();
+                output.textContent = data.otp + ' · ' + left + ' giây hoặc đến khi dùng';
+            };
+            draw();
+            timer = setInterval(draw,1000);
+        } catch {output.textContent = 'Không lấy được mã. Hãy tải lại trang.';button.textContent='Đóng';}
+        finally { button.disabled = false; }
+    };
+    window.addEventListener('pagehide',hide);
+    form.closest('.stack')?.addEventListener('submit', e => { if (e.target !== form) hide(); });
+})();
+
+document.querySelector('[data-copy-guest]')?.addEventListener('click', async event => {
+    const button = event.currentTarget;
+    try {
+        await navigator.clipboard.writeText(button.previousElementSibling.href);
+        button.textContent = 'Đã sao chép';
+    } catch {
+        button.textContent = 'Nhấn giữ liên kết để sao chép';
+    }
 });

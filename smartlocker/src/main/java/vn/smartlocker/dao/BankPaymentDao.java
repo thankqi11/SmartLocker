@@ -1,5 +1,8 @@
 package vn.smartlocker.dao;
 
+import org.springframework.context.ApplicationEventPublisher;
+import vn.smartlocker.config.LockerSocket.Change;
+
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
@@ -8,6 +11,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
 import vn.smartlocker.model.BankPayment;
+import vn.smartlocker.model.Models.PaymentType;
 
 @Repository
 public class BankPaymentDao {
@@ -18,11 +22,17 @@ public class BankPaymentDao {
             rs.getObject("expires_at", LocalDateTime.class), rs.getInt("booking_minutes"), rs.getBoolean("immediate"),
             rs.getLong("amount"), rs.getBigDecimal("hourly_rate"), rs.getBigDecimal("overdue_rate"),
             rs.getString("provider_link"), rs.getString("qr_payload"), rs.getObject("paid_amount", Long.class),
-            rs.getObject("booking_id", Integer.class), rs.getString("state"));
+            rs.getObject("booking_id", Integer.class), rs.getString("state"),
+            PaymentType.valueOf(rs.getString("purpose")), rs.getObject("target_booking_id", Integer.class));
 
     private final JdbcTemplate db;
 
-    public BankPaymentDao(JdbcTemplate db) { this.db = db; }
+    private final ApplicationEventPublisher events;
+
+    public BankPaymentDao(JdbcTemplate db, ApplicationEventPublisher events) {
+        this.db = db;
+        this.events = events;
+    }
 
     public Optional<BankPayment> find(long code) {
         return db.query(SELECT + "WHERE order_code = ?", PAYMENT, code).stream().findFirst();
@@ -42,8 +52,17 @@ public class BankPaymentDao {
         return db.query(SELECT + "WHERE state = 'REVIEW' ORDER BY expires_at DESC", PAYMENT);
     }
 
-    public List<BankPayment> expired(LocalDateTime now) {
-        return db.query(SELECT + "WHERE state = 'PENDING' AND expires_at <= ? ORDER BY expires_at", PAYMENT, now);
+    public Optional<BankPayment> openCharge(int booking) {
+        return db.query(SELECT + """
+                WHERE target_booking_id = ? AND state IN ('PENDING','REVIEW')
+                ORDER BY CASE WHEN purpose = 'OVERDUE' THEN 0 ELSE 1 END, expires_at DESC
+                """,
+                PAYMENT, booking).stream().findFirst();
+    }
+
+    public List<BankPayment> toReconcile(LocalDateTime now) {
+        return db.query(SELECT + "WHERE state = 'PENDING' AND (target_booking_id IS NOT NULL OR expires_at <= ?) ORDER BY expires_at",
+                PAYMENT, now);
     }
 
     public boolean held(int locker) {
@@ -51,7 +70,7 @@ public class BankPaymentDao {
     }
 
     public boolean bankBooking(int booking) {
-        return exists("booking_id = ?", booking);
+        return exists("booking_id = ? AND purpose = 'RENTAL' AND state = 'BOOKED'", booking);
     }
 
     private boolean exists(String predicate, int id) {
@@ -61,13 +80,16 @@ public class BankPaymentDao {
     }
 
     public void insert(BankPayment payment) {
+        events.publishEvent(new Change());
         db.update("""
                 INSERT dbo.BankPayments (order_code, user_id, locker_id, checkout_token, start_time, expires_at,
-                    hours, duration_minutes, immediate, amount, hourly_rate, overdue_rate, state, active)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', 1)
+                    hours, duration_minutes, immediate, amount, hourly_rate, overdue_rate, state, active,
+                    purpose, target_booking_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?, ?)
                 """, payment.code(), payment.user(), payment.locker(), payment.requestId(), payment.start(),
-                payment.expires(), (payment.minutes() + 59) / 60, payment.minutes(), payment.immediate(), payment.amount(),
-                payment.rate(), payment.overdueRate());
+                payment.expires(), payment.hours(), payment.minutes(), payment.immediate(), payment.amount(),
+                payment.rate(), payment.overdueRate(), payment.purpose() != PaymentType.OVERDUE,
+                payment.purpose().name(), payment.targetBooking());
     }
 
     public void attached(long code, String link, String qr) {
@@ -76,6 +98,7 @@ public class BankPaymentDao {
     }
 
     public void finish(long code, String state, long paid, Integer booking) {
+        events.publishEvent(new Change());
         db.update("""
                 UPDATE dbo.BankPayments SET state = ?, paid_amount = ?, booking_id = ?, active = 0, qr_payload = NULL
                 WHERE order_code = ? AND state = 'PENDING'

@@ -23,14 +23,32 @@ services:
     entrypoint: ["/bin/bash", "-ec", "exec /opt/mssql-tools18/bin/sqlcmd -S db -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -b -i /db/create-database.sql"]
     volumes:
       - ./database/create-database.sql:/db/create-database.sql:ro
+  assistant:
+    image: ghcr.io/ggml-org/llama.cpp@sha256:f023d5250214d4f28efa3edba6d095d8fe60cd8717d18f195135bf51827c4170
+    volumes:
+      - chat-model:/models
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        digest=3d0b790534fe4b79525fc3692950408dca41171676ed7e21db57af5c65ef6ab6
+        file=/models/qwen3-1.7b.gguf
+        if [ ! -s "$$file" ]; then
+          curl --fail --location --retry 3 --connect-timeout 20 -C - -o "$$file.part" "https://registry.ollama.ai/v2/library/qwen3/blobs/sha256:$$digest"
+          echo "$$digest  $$file.part" | sha256sum -c - || { rm -f "$$file.part"; exit 1; }
+          mv "$$file.part" "$$file"
+        fi
+        exec /app/llama-server -m "$$file" --alias smartlocker --host 0.0.0.0 --port 8080 -c 2048 -t 4 -np 1 --reasoning off --no-webui
   app:
     image: tomcat:10.1-jdk21-temurin
     depends_on:
+      assistant:
+        condition: service_started
       db-init:
         condition: service_completed_successfully
     ports:
-      - "127.0.0.1:${SMARTLOCKER_HTTP_PORT:-8080}:8080"
+      - "${SMARTLOCKER_BIND:-127.0.0.1}:${SMARTLOCKER_HTTP_PORT:-8080}:8080"
     environment:
+      SMARTLOCKER_CHAT_URL: http://assistant:8080
       SMARTLOCKER_DB_URL: "jdbc:sqlserver://db:1433;databaseName=SmartLocker;encrypt=true;trustServerCertificate=true"
       SMARTLOCKER_DB_USER: sa
       SMARTLOCKER_DB_PASSWORD: ${SMARTLOCKER_DB_PASSWORD:?Set SMARTLOCKER_DB_PASSWORD in .env}
@@ -39,10 +57,19 @@ services:
       SMARTLOCKER_SEED_DEMO: ${SMARTLOCKER_SEED_DEMO:-true}
       SMARTLOCKER_PUBLIC_URL: ${SMARTLOCKER_PUBLIC_URL:-}
       SMARTLOCKER_PAYMENT_MODE: ${SMARTLOCKER_PAYMENT_MODE:-demo}
+      SMARTLOCKER_SMTP_HOST: ${SMARTLOCKER_SMTP_HOST:-}
+      SMARTLOCKER_SMTP_PORT: ${SMARTLOCKER_SMTP_PORT:-587}
+      SMARTLOCKER_SMTP_USER: ${SMARTLOCKER_SMTP_USER:-}
+      SMARTLOCKER_SMTP_PASSWORD: ${SMARTLOCKER_SMTP_PASSWORD:-}
+      SMARTLOCKER_SMTP_TLS: ${SMARTLOCKER_SMTP_TLS:-true}
+      SMARTLOCKER_MAIL_FROM: ${SMARTLOCKER_MAIL_FROM:-}
+      SMARTLOCKER_PUSH_DIR: /usr/local/tomcat/conf/smartlocker-push
+      SMARTLOCKER_PUSH_CONTACT: ${SMARTLOCKER_PUSH_CONTACT:-}
       PAYOS_CLIENT_ID: ${PAYOS_CLIENT_ID:-}
       PAYOS_API_KEY: ${PAYOS_API_KEY:-}
       PAYOS_CHECKSUM_KEY: ${PAYOS_CHECKSUM_KEY:-}
     volumes:
+      - push-keys:/usr/local/tomcat/conf/smartlocker-push
       - type: bind
         source: ${SMARTLOCKER_WAR:-./target/smartlocker.war}
         target: /usr/local/tomcat/webapps/smartlocker.war
@@ -51,3 +78,5 @@ services:
           create_host_path: false
 volumes:
   sql-data:
+  push-keys:
+  chat-model:

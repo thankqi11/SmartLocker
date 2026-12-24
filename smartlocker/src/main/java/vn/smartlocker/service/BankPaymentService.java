@@ -33,6 +33,60 @@ public class BankPaymentService {
                       BigDecimal amount, UUID token, String baseUrl) {
         requireReady();
         BankPayment payment = bookings.holdBankPayment(user, locker, mode, start, minutes, amount, token);
+        return attach(payment, baseUrl);
+    }
+
+    @Transactional
+    public Long extend(int id, int user, int hours, LocalDateTime end, String baseUrl) {
+        return attach(bookings.extend(id, user, hours, end), baseUrl);
+    }
+
+    @Transactional(noRollbackFor = BusinessException.InvalidCode.class)
+    public Long checkout(int id, int user, String pin, BigDecimal approvedFee, String baseUrl) {
+        return attach(bookings.checkout(id, user, pin, approvedFee), baseUrl);
+    }
+
+    @Transactional(noRollbackFor = BusinessException.InvalidCode.class)
+    public BookingService.DoorReturn returnAtDoor(int cabinet, int locker, Integer booking,
+                                                String secret, String baseUrl) {
+        return attachTerminal(bookings.returnAtDoor(cabinet, locker, booking, secret), baseUrl, "Phí quá hạn");
+    }
+
+    @Transactional(noRollbackFor = BusinessException.InvalidCode.class)
+    public BookingService.DoorReturn extendAtDoor(BookingService.ExtensionAccess access, int hours, String baseUrl) {
+        return attachTerminal(bookings.extendAtDoor(access, hours), baseUrl, "Phí gia hạn");
+    }
+
+    private BookingService.DoorReturn attachTerminal(BookingService.DoorReturn result, String baseUrl, String label) {
+        if (result.payment() == null) return result;
+        try {
+            long code = attach(result.payment(), baseUrl);
+            return new BookingService.DoorReturn(result.door(), bank.find(code).orElseThrow());
+        } catch (BusinessException unavailable) {
+            String amount = java.text.NumberFormat.getIntegerInstance(java.util.Locale.forLanguageTag("vi-VN"))
+                    .format(result.payment().amount());
+            throw new BusinessException(label + " " + amount + " ₫. " + unavailable.getMessage());
+        }
+    }
+
+    // The random checkout token is issued only after successful PIN or QR verification.
+    public String terminalStatus(long code, String token) {
+        BankPayment payment = bank.find(code)
+                .filter(p -> !p.rental()
+                        && p.requestId().equals(token))
+                .orElseThrow(() -> new BusinessException("Phiên thanh toán không hợp lệ."));
+        if (payment.pending()) {
+            check(code, payment.user());
+            payment = bank.find(code).orElseThrow();
+        }
+        return payment.state();
+    }
+
+    private Long attach(BankPayment payment, String baseUrl) {
+        if (payment == null) {
+            return null;
+        }
+        requireReady();
         if (payment.providerLink() == null) {
             var link = payOs.create(payment, baseUrl + "/payments/" + payment.code());
             bank.attached(payment.code(), link.id(), link.qr());
@@ -58,11 +112,11 @@ public class BankPaymentService {
     }
 
     @Scheduled(fixedDelay = 60_000, initialDelay = 30_000)
-    public void reconcileExpired() {
+    public void reconcilePayments() {
         if (!ready()) {
             return;
         }
-        for (BankPayment payment : bank.expired(time.now())) {
+        for (BankPayment payment : bank.toReconcile(time.now())) {
             try {
                 bookings.finishBankPayment(payment, payOs.check(payment), false);
             } catch (BusinessException unavailable) {

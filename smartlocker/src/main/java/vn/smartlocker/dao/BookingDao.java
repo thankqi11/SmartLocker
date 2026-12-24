@@ -1,5 +1,8 @@
 package vn.smartlocker.dao;
 
+import org.springframework.context.ApplicationEventPublisher;
+import vn.smartlocker.config.LockerSocket.Change;
+
 import java.math.BigDecimal;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -31,15 +34,72 @@ public class BookingDao {
 
     private final JdbcTemplate db;
 
-    public BookingDao(JdbcTemplate db) { this.db = db; }
+    private final ApplicationEventPublisher events;
+
+    public BookingDao(JdbcTemplate db, ApplicationEventPublisher events) {
+        this.db = db;
+        this.events = events;
+    }
+
+    // Only events of the active rental determine the simulated door position.
+    public java.util.Map<Integer,Long> openDoors(int cabinet) {
+        return db.query("""
+                SELECT b.locker_id, e.log_id FROM dbo.Bookings b
+                JOIN dbo.Lockers l ON l.locker_id = b.locker_id
+                CROSS APPLY (SELECT TOP 1 action, log_id FROM dbo.AccessLogs
+                    WHERE booking_id = b.booking_id AND action IN ('DOOR_OPEN','PICKUP','DOOR_CLOSE')
+                    ORDER BY log_id DESC) e
+                WHERE l.cabinet_id = ? AND b.status IN ('OPENED','OVERDUE') AND e.action IN ('DOOR_OPEN','PICKUP')
+                """, rs -> {
+                    var doors = new java.util.HashMap<Integer,Long>();
+                    while (rs.next()) doors.put(rs.getInt(1), rs.getLong(2));
+                    return doors;
+                }, cabinet);
+    }
+
+    public boolean hasEvent(int booking, String action) {
+        return exists("SELECT 1 FROM dbo.AccessLogs WHERE booking_id = ? AND action = ?", booking, action);
+    }
+
+    public java.util.Set<Integer> pickupDoors(int cabinet) {
+        return new java.util.HashSet<>(db.queryForList("""
+                SELECT b.locker_id FROM dbo.Bookings b JOIN dbo.Lockers l ON l.locker_id=b.locker_id
+                WHERE l.cabinet_id=? AND b.status IN ('OPENED','OVERDUE')
+                AND EXISTS (SELECT 1 FROM dbo.AccessLogs a WHERE a.booking_id=b.booking_id AND a.action='PICKUP')
+                """, Integer.class, cabinet));
+    }
+
+    public Optional<Booking> inUse(int locker) {
+        return db.query(SELECT + " WHERE b.locker_id = ? AND b.status IN ('OPENED','OVERDUE')",
+                BOOKING, locker).stream().findFirst();
+    }
+
+    public Optional<Booking> atDoor(int locker, LocalDateTime now) {
+        return db.query(SELECT + """
+                WHERE b.locker_id = ? AND b.status IN ('OPENED','CONFIRMED')
+                AND b.start_time <= ? AND b.end_time > ?
+                ORDER BY CASE WHEN b.status='OPENED' THEN 0 ELSE 1 END, b.start_time
+                """, BOOKING, locker, now.plusMinutes(15), now).stream().findFirst();
+    }
 
     public Optional<Booking> find(int id) {
         return db.query(SELECT + " WHERE b.booking_id = ?", BOOKING, id).stream().findFirst();
     }
 
     public Optional<Booking> byCheckoutToken(String token, int user, int locker) {
-        return db.query(SELECT + " WHERE b.checkout_token = ? AND b.user_id = ? AND b.locker_id = ?", BOOKING, token, user, locker)
+        // A repeated checkout can still contain the original door after reassignment.
+        return db.query(SELECT + """
+                WHERE b.checkout_token = ? AND b.user_id = ? AND (b.locker_id = ? OR EXISTS (
+                    SELECT 1 FROM dbo.AccessLogs e WHERE e.booking_id=b.booking_id AND e.action='REASSIGNED'))
+                """, BOOKING, token, user, locker)
                 .stream().findFirst();
+    }
+
+    public String assignmentNotice(int booking) {
+        return db.queryForList("""
+                SELECT TOP 1 detail FROM dbo.AccessLogs WHERE booking_id = ?
+                AND action IN ('REASSIGNED','WAIT_LOCKER','READY_AGAIN') ORDER BY log_id DESC
+                """, String.class, booking).stream().findFirst().orElse("");
     }
 
     public List<Booking> forCustomer(int user) {
@@ -138,6 +198,8 @@ public class BookingDao {
     }
 
     public void log(int booking, Integer user, String action, String detail, LocalDateTime now) {
+        boolean opened = "TEMP_OPEN".equals(action) || "DOOR_OPEN".equals(action) || "PICKUP".equals(action);
+        events.publishEvent(new Change(opened ? find(booking).orElseThrow().lockerId() : null));
         db.update("""
                 INSERT dbo.AccessLogs (booking_id, actor_id, action, detail, created_at)
                 VALUES (?, ?, ?, ?, ?)

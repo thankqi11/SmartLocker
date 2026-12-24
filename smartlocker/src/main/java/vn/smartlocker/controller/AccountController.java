@@ -19,6 +19,11 @@ public class AccountController {
 
     public AccountController(AccountService accounts) { this.accounts = accounts; }
 
+    @GetMapping("/")
+    public String home(@AuthenticationPrincipal Viewer viewer) {
+        return viewer.admin() ? "redirect:/admin" : viewer.guest() ? "redirect:/rentals" : "forward:/find";
+    }
+
     @GetMapping("/login")
     public String login(@AuthenticationPrincipal Viewer viewer, HttpServletRequest request, Model model) {
         if (viewer != null) {

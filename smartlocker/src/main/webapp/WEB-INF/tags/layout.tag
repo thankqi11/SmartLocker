@@ -16,16 +16,22 @@
     <link rel="stylesheet" href="${ctx}/css/bootstrap.min.css">
     <link rel="stylesheet" href="${ctx}/css/app.css">
     <script src="${ctx}/js/app.js" defer></script>
+    <script src="${ctx}/js/live.js" data-root="${ctx}" defer></script>
+    <c:if test="${section eq 'terminal'}"><link rel="stylesheet" href="${ctx}/css/terminal.css"></c:if>
+    <c:if test="${section ne 'terminal'}">
+        <link rel="stylesheet" href="${ctx}/css/chat.css">
+        <script src="${ctx}/js/chat.js" defer></script>
+    </c:if>
 </head>
 <body>
 <header class="site-header ${empty pageHeading ? '' : 'has-page-heading'}">
     <div class="topbar">
         <div class="wrap topbar-inner">
-            <a class="brand" href="${ctx}${empty viewer ? '/login' : viewer.admin() ? '/admin' : '/'}">
+            <a class="brand" href="${ctx}${section eq 'terminal' ? '/terminal' : empty viewer ? '/login' : viewer.admin() ? '/admin' : '/'}">
                 <span class="brand-mark" aria-hidden="true"><i></i></span>
                 <span>Smart<span class="brand-accent">Locker</span></span>
             </a>
-            <c:if test="${not empty viewer}">
+            <c:if test="${not empty viewer and section ne 'terminal'}">
                 <nav class="top-nav" aria-label="Điều hướng chính">
                     <c:choose>
                         <c:when test="${viewer.admin()}">
@@ -34,10 +40,12 @@
                             <a class="${section eq 'orders' ? 'selected' : ''}" href="${ctx}/admin/rentals">Đơn thuê</a>
                         </c:when>
                         <c:otherwise>
-                            <a class="${section eq 'find' ? 'selected' : ''}" href="${ctx}/">Tìm tủ</a>
+                            <c:if test="${not viewer.guest()}"><a class="${section eq 'find' ? 'selected' : ''}" href="${ctx}/">Tìm tủ</a></c:if>
                             <a class="${section eq 'rentals' ? 'selected' : ''}" href="${ctx}/rentals">Đơn của tôi</a>
                         </c:otherwise>
                     </c:choose>
+                    <a class="${section eq 'support' ? 'selected' : ''}" href="${ctx}/support">Hỗ trợ</a>
+                    <a class="${section eq 'terminal' ? 'selected' : ''}" href="${ctx}/terminal" target="_blank" rel="noopener">Màn hình tủ</a>
                 </nav>
                 <div class="account">
                     <span class="account-name"><c:out value="${viewer.name()}"/></span>
@@ -76,7 +84,16 @@
     <c:if test="${not empty errorMessage}">
         <div class="message error" data-notification="error"><c:out value="${errorMessage}"/></div>
     </c:if>
+    <c:if test="${not empty viewer and viewer.guest() and section ne 'terminal' and not empty sessionScope.guestKey}">
+        <details class="panel card-pad mb-3" data-guest-link>
+            <summary><strong>Lưu liên kết quản lý đơn của khách vãng lai</strong></summary>
+            <p>Ai có liên kết này có thể lấy mã mở tủ. Chỉ lưu trên thiết bị cá nhân và không chia sẻ. Liên kết dùng đến khi đơn kết thúc.</p>
+            <a class="link" href="${ctx}/guest#resume=${sessionScope.guestKey}">Liên kết riêng của tôi</a>
+            <button type="button" class="button secondary" data-copy-guest>Sao chép liên kết</button>
+        </details>
+    </c:if>
     <jsp:doBody />
 </main>
+<c:if test="${section ne 'terminal'}"><ui:assistant/></c:if>
 </body>
 </html>

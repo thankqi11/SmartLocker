@@ -6,6 +6,7 @@
         <%@ include file="parts/auth-art.jspf" %>
         <section class="auth-content">
             <h1>Đăng nhập</h1>
+            <a class="link" href="${ctx}/terminal" target="_blank" rel="noopener">Mở màn hình tủ mô phỏng</a>
             <p class="muted">Truy cập tài khoản SmartLocker của bạn.</p>
             <c:if test="${param.error ne null}">
                 <div class="message error" data-notification="error">Email hoặc mật khẩu chưa đúng.</div>

@@ -43,7 +43,9 @@
             <ul class="activity">
                 <c:forEach var="payment" items="${paymentsToReview}">
                     <li><div><strong>Mã ${payment.code()}</strong>
-                        <p class="muted">Khách #${payment.user()} · Tủ #${payment.locker()}</p></div>
+                            <p class="muted">Khách #${payment.user()} · Tủ #${payment.locker()} · ${payment.purpose().label()}
+                                <c:if test="${not empty payment.targetBooking()}"> · <a href="${ctx}/admin/rentals/${payment.targetBooking()}">Đơn #${payment.targetBooking()}</a></c:if>
+                            </p></div>
                         <span>Đã nhận ${amountFormat.display(payment.paidAmount())}</span></li>
                 </c:forEach>
             </ul>

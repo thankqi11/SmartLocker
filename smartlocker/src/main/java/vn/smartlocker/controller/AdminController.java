@@ -73,6 +73,18 @@ public class AdminController {
         return "dashboard";
     }
 
+    @GetMapping("/rates")
+    public String rates(Model model) {
+        model.addAttribute("types", lockers.types());
+        return "manage-rates";
+    }
+
+    @PostMapping("/rates")
+    public String saveRates(@RequestParam Map<String, String> fields, RedirectAttributes flash) {
+        return action("/admin/rates", flash, "Đã lưu đơn giá thuê theo kích cỡ tủ.",
+                () -> lockerService.updateRates(fields));
+    }
+
     @GetMapping("/lockers")
     public String lockers(@ModelAttribute("filter") LockerFilter filter,
                           @RequestParam(required = false) Integer edit, Model model, RedirectAttributes flash) {

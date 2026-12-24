@@ -4,7 +4,7 @@
 <ui:layout title="Đơn của tôi" section="rentals">
     <div class="page-head">
         <div><h1>Đơn của tôi</h1><p class="muted">Theo dõi phiên thuê hiện tại và lịch sử đặt tủ.</p></div>
-        <a class="button primary" href="${ctx}/">Tìm tủ</a>
+        <c:if test="${not viewer.guest()}"><a class="button primary" href="${ctx}/">Tìm tủ</a></c:if>
     </div>
     <nav class="tabs" aria-label="Lọc đơn thuê">
         <a class="${filter eq 'all' ? 'selected' : ''}" href="${ctx}/rentals">Tất cả</a>
@@ -16,7 +16,8 @@
             <h2>Thanh toán ngân hàng</h2>
             <ul class="activity">
                 <c:forEach var="payment" items="${bankPayments}">
-                    <li><span>Mã ${payment.code()} · ${payment.pending() ? 'Chờ xác nhận' : 'Cần đối soát'}</span>
+                    <li><span>${payment.purpose().label()}<c:if test="${not empty payment.targetBooking()}"> · Đơn #${payment.targetBooking()}</c:if>
+                        · ${amountFormat.display(payment.amount())} · ${payment.pending() ? 'Chờ xác nhận' : 'Cần đối soát'}</span>
                         <a class="button secondary" href="${ctx}/payments/${payment.code()}">Xem giao dịch</a></li>
                 </c:forEach>
             </ul>
@@ -35,6 +36,10 @@
                             <h2>Tủ <c:out value="${booking.locker()}"/> <span class="subtle">· Đơn #${booking.id()}</span></h2>
                             <p class="muted"><c:out value="${booking.area()}"/></p>
                             <small>${appTime.display(booking.start())} – ${appTime.display(booking.end())}</small>
+                            <c:if test="${rentalStatus.ongoing()}">
+                                <div class="rental-time" role="timer" data-start="${appTime.epochMillis(booking.start())}"
+                                     data-end="${appTime.epochMillis(booking.end())}" data-in-use="${rentalStatus.inUse()}"></div>
+                            </c:if>
                         </div>
                         <span class="status ${rentalStatus.style()}">${rentalStatus.label()}</span>
                         <strong><ui:money value="${booking.total()}"/></strong>

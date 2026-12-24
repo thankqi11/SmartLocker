@@ -21,10 +21,24 @@ import vn.smartlocker.service.BusinessException;
 
 @ControllerAdvice
 public class WebSupport {
-    private static final Map<String, String> ACTIONS = Map.of(
-            "BOOKED", "Đặt tủ", "TEMP_OPEN", "Mở tủ", "EXTENSION", "Gia hạn",
-            "CANCEL", "Hủy đơn", "CHECK_OUT", "Trả tủ", "RESET_PIN", "Cấp lại mã",
-            "FORCE_CHECKOUT", "Thu hồi", "OVERDUE", "Quá hạn", "NO_SHOW", "Hết giờ");
+    private static final Map<String, String> ACTIONS = Map.ofEntries(
+            Map.entry("REASSIGNED", "Đổi ngăn"),
+            Map.entry("WAIT_LOCKER", "Đang tìm ngăn thay thế"),
+            Map.entry("READY_AGAIN", "Ngăn đã sẵn sàng"),
+            Map.entry("BOOKED", "Đặt tủ"),
+            Map.entry("TEMP_OPEN", "Mở tủ"),
+            Map.entry("EXTENSION", "Gia hạn"),
+            Map.entry("CANCEL", "Hủy đơn"),
+            Map.entry("CHECK_OUT", "Trả tủ"),
+            Map.entry("RESET_PIN", "Cấp lại mã"),
+            Map.entry("FORCE_CHECKOUT", "Thu hồi"),
+            Map.entry("OVERDUE", "Quá hạn"),
+            Map.entry("NO_SHOW", "Hết giờ"),
+            Map.entry("DOOR_OPEN", "Mở cửa"),
+            Map.entry("DOOR_CLOSE", "Đóng cửa"),
+            Map.entry("PICKUP", "Lấy đồ"),
+            Map.entry("PICKUP_FEE", "Thanh toán phí trả muộn"),
+            Map.entry("PICKUP_PAID", "Đã thu phí trả muộn"));
 
     private final AmountFormat amountFormat = new AmountFormat();
     private final AppTime time;

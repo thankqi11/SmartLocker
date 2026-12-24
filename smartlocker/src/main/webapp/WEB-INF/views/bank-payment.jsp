@@ -6,16 +6,27 @@
         <a class="back" href="${ctx}/rentals">Đơn của tôi</a>
         <div class="page-head"><h1>Thanh toán VietQR</h1></div>
         <section class="panel card-pad">
+            <c:if test="${not empty payment.targetBooking()}">
+                <h2>${payment.purpose().label()} · Đơn #${payment.targetBooking()}</h2>
+                <c:if test="${payment.pending()}">
+                    <c:choose>
+                        <c:when test="${payment.purpose().name() eq 'EXTENSION'}">
+                            <p>Gia hạn thêm ${payment.hours()} giờ. Giờ kết thúc chỉ thay đổi sau khi xác nhận thanh toán.</p>
+                        </c:when>
+                        <c:otherwise><p>Sau khi thanh toán, kiểm tra chi tiết đơn. Nếu yêu cầu trả tại tủ, hãy lấy đồ và xác nhận đóng cửa trên màn hình tủ.</p></c:otherwise>
+                    </c:choose>
+                </c:if>
+            </c:if>
             <div class="receipt-total"><strong>Số tiền chuyển</strong><strong><ui:money value="${paymentAmount}"/></strong></div>
             <p class="muted">Mã giao dịch ${payment.code()}</p>
             <c:choose>
                 <c:when test="${qrActive}">
                     <section class="payment-qr" aria-labelledby="bank-qr-title">
                         <img src="data:image/png;base64,${bankQrImage}" width="224" height="224"
-                             alt="Mã VietQR để thanh toán tiền thuê">
+                             alt="Mã VietQR để thanh toán ${payment.purpose().label()}">
                         <div>
                             <h2 id="bank-qr-title">Quét bằng ứng dụng ngân hàng</h2>
-                            <p>Kiểm tra số tiền đã điền sẵn và xác nhận chuyển khoản trong ứng dụng ngân hàng.</p>
+                            <p>Trên cùng điện thoại, lưu ảnh VietQR rồi chọn ảnh trong ứng dụng ngân hàng. Kiểm tra số tiền trước khi chuyển.</p>
                             <p class="muted">Mã có hiệu lực đến ${expiresTime}.</p>
                         </div>
                     </section>
@@ -38,6 +49,10 @@
                     <button class="button primary full" type="submit">Kiểm tra giao dịch</button>
                 </form>
             </c:if>
+            <c:if test="${not empty payment.targetBooking()}">
+                <a class="button secondary full mt-3" href="${ctx}/rentals/${payment.targetBooking()}">Xem đơn #${payment.targetBooking()}</a>
+            </c:if>
+            <a class="button secondary full mt-3" href="${ctx}/support?booking=${payment.targetBooking()}">Hỗ trợ thanh toán</a>
         </section>
     </div>
 </ui:layout>

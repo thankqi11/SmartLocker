@@ -161,3 +161,47 @@ CREATE UNIQUE INDEX UX_BankLockerHold ON dbo.BankPayments(locker_id) WHERE activ
 
 IF COL_LENGTH('dbo.BankPayments', 'duration_minutes') IS NULL
 ALTER TABLE dbo.BankPayments ADD duration_minutes INT NULL CHECK (duration_minutes BETWEEN 10 AND 720);
+
+-- booking_id is the result of a successful payment. A follow-up charge targets an existing booking.
+IF COL_LENGTH('dbo.BankPayments', 'purpose') IS NULL
+ALTER TABLE dbo.BankPayments ADD purpose VARCHAR(15) NOT NULL DEFAULT 'RENTAL'
+    CHECK (purpose IN ('RENTAL','EXTENSION','OVERDUE'));
+
+IF COL_LENGTH('dbo.BankPayments', 'target_booking_id') IS NULL
+ALTER TABLE dbo.BankPayments ADD target_booking_id INT NULL REFERENCES dbo.Bookings(booking_id);
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'UX_BankPendingCharge' AND object_id = OBJECT_ID('dbo.BankPayments'))
+CREATE UNIQUE INDEX UX_BankPendingCharge ON dbo.BankPayments(target_booking_id)
+    WHERE target_booking_id IS NOT NULL AND state = 'PENDING';
+
+IF OBJECT_ID(N'dbo.SupportTickets', N'U') IS NULL
+CREATE TABLE dbo.SupportTickets (
+    ticket_id INT IDENTITY PRIMARY KEY,
+    user_id INT NOT NULL REFERENCES dbo.Users(user_id),
+    booking_id INT NULL REFERENCES dbo.Bookings(booking_id),
+    category NVARCHAR(60) NOT NULL,
+    status VARCHAR(15) NOT NULL CHECK (status IN ('OPEN','PROCESSING','ANSWERED','CLOSED')),
+    updated_at DATETIME2(3) NOT NULL
+);
+
+IF OBJECT_ID(N'dbo.SupportMessages', N'U') IS NULL
+CREATE TABLE dbo.SupportMessages (
+    message_id INT IDENTITY PRIMARY KEY,
+    ticket_id INT NOT NULL REFERENCES dbo.SupportTickets(ticket_id),
+    author_id INT NOT NULL REFERENCES dbo.Users(user_id),
+    body NVARCHAR(2000) NOT NULL,
+    created_at DATETIME2(3) NOT NULL
+);
+
+IF OBJECT_ID(N'dbo.RentalAlerts', N'U') IS NULL
+CREATE TABLE dbo.RentalAlerts (
+    booking_id INT PRIMARY KEY REFERENCES dbo.Bookings(booking_id),
+    email NVARCHAR(254) NULL,
+    endpoint VARCHAR(2048) NULL,
+    client_key VARCHAR(100) NULL,
+    auth_key VARCHAR(32) NULL,
+    email_sent VARCHAR(60) NULL,
+    push_sent VARCHAR(60) NULL,
+    email_event INT NOT NULL DEFAULT 0,
+    push_event INT NOT NULL DEFAULT 0
+);

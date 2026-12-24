@@ -21,6 +21,11 @@ public class AccountDao {
         return rows.stream().findFirst();
     }
 
+    public Optional<Account> guest(String hash) {
+        return db.query("SELECT email FROM dbo.Users WHERE user_role='CUSTOMER' AND password_hash=?",
+                (rs, row) -> rs.getString(1), "!guest:" + hash).stream().findFirst().flatMap(this::find);
+    }
+
     public void insert(String email, String name, String phone, String hash, String role) {
         db.update("""
                 INSERT dbo.Users (email, full_name, phone, password_hash, user_role)

@@ -2,7 +2,10 @@
 <%@ taglib prefix="c" uri="jakarta.tags.core" %>
 <%@ taglib prefix="ui" tagdir="/WEB-INF/tags" %>
 <ui:layout title="Quản lý tủ" section="lockers">
-    <div class="page-head"><h1>Quản lý tủ</h1></div>
+    <div class="page-head">
+        <h1>Quản lý tủ</h1>
+        <a class="button secondary" href="${ctx}/admin/rates">Đơn giá thuê</a>
+    </div>
     <div class="search-layout">
         <section class="panel search-panel" aria-labelledby="admin-search-title">
             <h2 id="admin-search-title">Bộ lọc</h2>

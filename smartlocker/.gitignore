@@ -13,3 +13,4 @@ target/
 *.log
 /smartlocker-war-update/
 /cap-nhat-smartlocker.cmd
+/compose.override.yaml

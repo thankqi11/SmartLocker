@@ -35,6 +35,10 @@ public class AppTime {
 
     public long clockMillis() { return Instant.now().toEpochMilli(); }
 
+    public long epochMillis(LocalDateTime utc) {
+        return utc.toInstant(ZoneOffset.UTC).toEpochMilli();
+    }
+
     public String clockDisplay() { return LocalDateTime.now(zone).format(CLOCK); }
 
     public String zoneName() { return zone.getId(); }

@@ -456,6 +456,10 @@ textarea { resize: vertical; }
 .order-row:last-child { border: 0; }
 .order-title h2 { font-size: 1.12rem; margin: 0 0 3px; }
 .order-title small { color: var(--muted); }
+.rental-time { margin-top: 4px; font-weight: 650; font-size: .94rem; color: var(--accent); font-variant-numeric: tabular-nums; }
+.rental-time[data-phase="waiting"] { color: var(--muted); }
+.rental-time[data-phase="soon"] { color: #92400e; }
+.rental-time[data-phase="expired"] { color: var(--danger-ink); }
 .order-title .subtle { font-size: .88rem; font-weight: 550; }
 .metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 18px; }
 .metric { padding: 16px 18px; background: #f8fafc; }
@@ -592,3 +596,5 @@ input.table-check:checked, .search-availability input:checked {
 .booking-windows .button[aria-current=true] { background: var(--accent-soft); border-color: var(--accent); }
 .booking-windows + p { margin-top: 8px; }
 .booking-duration-limit { margin: 0; font-size: .875rem; }
+
+.support-message { white-space: pre-wrap; overflow-wrap: anywhere; }

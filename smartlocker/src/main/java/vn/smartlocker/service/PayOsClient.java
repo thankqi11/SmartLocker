@@ -99,7 +99,8 @@ public class PayOsClient {
             long paid = integer(data, "amountPaid");
             long remaining = integer(data, "amountRemaining");
             String state = data.path("status").asText();
-            if (paid < 0 || remaining < 0 || state.isEmpty()) {
+            if (paid < 0 || !data.path("amountRemaining").isIntegralNumber()
+                    || !data.path("amountRemaining").canConvertToLong() || state.isEmpty()) {
                 throw invalidResponse();
             }
             return new Result(state, paid, remaining);

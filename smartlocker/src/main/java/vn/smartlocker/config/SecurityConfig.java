@@ -30,7 +30,7 @@ public class SecurityConfig {
 
     @Bean
     UserDetailsService accounts(AccountDao dao) {
-        return email -> dao.find(email.strip().toLowerCase(Locale.ROOT)).map(Viewer::new)
+        return email -> dao.find(email.strip().toLowerCase(Locale.ROOT)).filter(a -> !a.passwordHash().startsWith("!guest:")).map(Viewer::new)
                 .orElseThrow(() -> new UsernameNotFoundException("Không tìm thấy tài khoản."));
     }
 
@@ -38,9 +38,12 @@ public class SecurityConfig {
     SecurityFilterChain filters(HttpSecurity http) throws Exception {
         return http.authorizeHttpRequests(auth -> auth
                 .dispatcherTypeMatchers(DispatcherType.FORWARD, DispatcherType.ERROR).permitAll()
-                .requestMatchers("/css/**", "/js/**", "/fonts/**", "/login", "/register", "/error").permitAll()
+                .requestMatchers("/terminal", "/terminal/**", "/guest", "/guest/**", "/live").permitAll()
+                .requestMatchers("/chat/ask", "/locker-sw.js", "/css/**", "/js/**", "/fonts/**", "/login", "/register", "/error").permitAll()
                 .requestMatchers("/admin", "/admin/**").hasRole("ADMIN")
-                .requestMatchers("/", "/find", "/reserve", "/rentals", "/rentals/**", "/payments/**").hasRole("CUSTOMER")
+                .requestMatchers("/", "/support", "/support/**").hasAnyRole("ADMIN", "CUSTOMER", "GUEST")
+                .requestMatchers("/find", "/reserve").hasRole("CUSTOMER")
+                .requestMatchers("/rentals", "/rentals/**", "/payments/**").hasAnyRole("CUSTOMER", "GUEST")
                 .anyRequest().denyAll())
                 .formLogin(form -> form.loginPage("/login").usernameParameter("email")
                         .failureHandler((request, response, exception) -> {
@@ -70,16 +73,17 @@ public class SecurityConfig {
         private final String role;
         private String password;
 
-        private Viewer(Account account) {
+        public Viewer(Account account) {
             this.id = account.id();
             this.email = account.email();
             this.name = account.name();
-            this.role = account.role();
+            this.role = account.passwordHash().startsWith("!guest:") ? "GUEST" : account.role();
             this.password = account.passwordHash();
         }
 
         public int id() { return id; }
         public String name() { return name; }
+        public boolean guest() { return role.equals("GUEST"); }
         public boolean admin() { return role.equals("ADMIN"); }
         @Override public String getUsername() { return email; }
         @Override public String getPassword() { return password; }

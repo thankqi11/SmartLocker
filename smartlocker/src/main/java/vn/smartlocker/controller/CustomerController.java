@@ -57,7 +57,7 @@ public class CustomerController {
         this.bank = bank;
     }
 
-    @GetMapping({"/", "/find"})
+    @GetMapping("/find")
     public String find(@RequestParam(required = false) Integer area,
                        @RequestParam(defaultValue = "1") int cabinet,
                        @RequestParam(defaultValue = "") String size,
@@ -276,8 +276,9 @@ public class CustomerController {
             if (receipt != null) {
                 if (receipt.credentials() != null) {
                     flash.addFlashAttribute("issued", receipt.credentials());
+                    return rental(receipt.id()) + "/credential";
                 }
-                return rental(receipt.id()) + "/credential";
+                return rental(receipt.id());
             }
             if (bankPayments.owned(code, viewer.id()).pending()) {
                 flash.addFlashAttribute("notice", "payOS chưa xác nhận giao dịch đủ số tiền.");
@@ -295,8 +296,9 @@ public class CustomerController {
         try {
             Receipt receipt = bankPayments.check(code, viewer.id());
             if (receipt != null) {
-                String destination = request.getContextPath() + "/rentals/" + receipt.id() + "/credential";
+                String destination = request.getContextPath() + "/rentals/" + receipt.id();
                 if (receipt.credentials() != null) {
+                    destination += "/credential";
                     RequestContextUtils.getOutputFlashMap(request).put("issued", receipt.credentials());
                     RequestContextUtils.saveOutputFlashMap(destination, request, response);
                 }
@@ -323,6 +325,14 @@ public class CustomerController {
         return "credential";
     }
 
+    @GetMapping("/rentals/{id}/assignment")
+    @ResponseBody
+    public Map<String, Object> assignment(@AuthenticationPrincipal Viewer viewer, @PathVariable int id) {
+        Booking booking = service.owned(id, viewer.id());
+        return Map.of("door", booking.lockerId(), "code", booking.locker(),
+                "notice", booking.status().ongoing() ? bookings.assignmentNotice(id) : "");
+    }
+
     @GetMapping("/rentals/{id}")
     public String detail(@AuthenticationPrincipal Viewer viewer, @PathVariable int id, Model model) {
         Booking booking = service.owned(id, viewer.id());
@@ -330,18 +340,41 @@ public class CustomerController {
         BookingStatus status = effective(booking);
         model.addAttribute("booking", booking);
         model.addAttribute("status", status);
+        model.addAttribute("assignment", bookings.assignmentNotice(id));
+        model.addAttribute("alertAvailable", status.ongoing() && now.isBefore(booking.end()));
+        model.addAttribute("lockerAddress", lockers.address(booking.lockerId()));
         model.addAttribute("mayOpen", status.ongoing() && !now.isBefore(booking.start().minusMinutes(15))
                 && now.isBefore(booking.end()));
-        model.addAttribute("mayReturn", status.inUse());
         model.addAttribute("mayCancel", service.canCancel(booking, now));
         boolean bankPaid = bank.bankBooking(id);
+        var openCharge = bank.openCharge(id).orElse(null);
+        boolean canPay = !bankPaid || bankPayments.ready();
+        BigDecimal feeDue = status.inUse() ? service.overdueFee(booking, now) : BigDecimal.ZERO;
         model.addAttribute("bankPaid", bankPaid);
-        model.addAttribute("extensionHours", !bankPaid && status == BookingStatus.OPENED
+        model.addAttribute("openCharge", openCharge);
+        model.addAttribute("canPay", canPay);
+        model.addAttribute("feeDue", feeDue);
+        boolean collecting = status.inUse() && (bookings.hasEvent(id, "PICKUP") || bookings.hasEvent(id, "PICKUP_PAID"));
+        model.addAttribute("collecting", collecting);
+        model.addAttribute("mayReturn", !collecting && status.inUse() && (openCharge == null || openCharge.extensionUnderReview())
+                && (feeDue.signum() == 0 || canPay));
+        model.addAttribute("extensionHours", !collecting && canPay && openCharge == null && status == BookingStatus.OPENED
                 ? service.remainingExtensionHours(booking) : 0);
         model.addAttribute("payments", bookings.payments(id));
         model.addAttribute("logs", bookings.logs(id));
         model.addAttribute("extensions", bookings.extensions(id));
         return "rental";
+    }
+
+    @PostMapping("/rentals/{id}/otp")
+    @ResponseBody
+    public org.springframework.http.ResponseEntity<Map<String,String>> otp(@AuthenticationPrincipal Viewer viewer, @PathVariable int id) {
+        try {
+            return org.springframework.http.ResponseEntity.ok().cacheControl(org.springframework.http.CacheControl.noStore())
+                    .body(Map.of("otp", service.oneTimePin(id, viewer.id())));
+        } catch (BusinessException e) {
+            return org.springframework.http.ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
+        }
     }
 
     @PostMapping("/rentals/{id}/open")
@@ -356,9 +389,17 @@ public class CustomerController {
     public String extend(@AuthenticationPrincipal Viewer viewer, @PathVariable int id,
                          @RequestParam int hours,
                          @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) LocalDateTime end,
-                         RedirectAttributes flash) {
-        return after(id, flash, "Gia hạn thành công. Mã mở tủ dùng được đến giờ kết thúc mới.",
-                () -> service.extend(id, viewer.id(), hours, end));
+                         HttpServletRequest request, RedirectAttributes flash) {
+        try {
+            Long code = bankPayments.extend(id, viewer.id(), hours, end, codeView.root(request));
+            if (code != null) {
+                return "redirect:/payments/" + code;
+            }
+            flash.addFlashAttribute("notice", "Gia hạn thành công. Mã mở tủ dùng được đến giờ kết thúc mới.");
+        } catch (BusinessException e) {
+            flash.addFlashAttribute("errorMessage", e.getMessage());
+        }
+        return rental(id);
     }
 
     @PostMapping("/rentals/{id}/cancel")
@@ -368,22 +409,16 @@ public class CustomerController {
 
     @PostMapping("/rentals/{id}/checkout")
     public String checkout(@AuthenticationPrincipal Viewer viewer, @PathVariable int id, @RequestParam String pin,
-                           @RequestParam(required = false) BigDecimal fee, RedirectAttributes flash) {
+                           @RequestParam(required = false) BigDecimal fee,
+                           HttpServletRequest request, RedirectAttributes flash) {
         try {
-            BigDecimal needed = service.checkout(id, viewer.id(), pin.strip(), fee);
-            if (needed.signum() > 0) {
-                flash.addFlashAttribute("feeDue", needed);
-                if (fee != null) {
-                    flash.addFlashAttribute("errorMessage", "Phí quá hạn đã thay đổi. Vui lòng kiểm tra lại.");
-                }
-            } else {
-                flash.addFlashAttribute("notice", "Đã trả tủ. Mã mở tủ đã hết hiệu lực.");
+            Long code = bankPayments.checkout(id, viewer.id(), pin.strip(), fee, codeView.root(request));
+            if (code != null) {
+                return "redirect:/payments/" + code;
             }
+            flash.addFlashAttribute("notice", "Đã trả tủ. Mã mở tủ đã hết hiệu lực.");
         } catch (BusinessException e) {
             flash.addFlashAttribute("errorMessage", e.getMessage());
-            if (fee != null) {
-                flash.addFlashAttribute("feeDue", service.overdueFee(service.owned(id, viewer.id()), time.now()));
-            }
         }
         return rental(id);
     }

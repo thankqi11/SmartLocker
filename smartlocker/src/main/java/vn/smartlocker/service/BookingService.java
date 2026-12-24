@@ -36,6 +36,39 @@ public class BookingService {
     private static final int MAX_ATTEMPTS = 5;
     private static final SecureRandom RANDOM = new SecureRandom();
 
+    private record OneTime(String hash, LocalDateTime until) {}
+    private final java.util.concurrent.ConcurrentMap<Integer,OneTime> otps = new java.util.concurrent.ConcurrentHashMap<>();
+
+    @org.springframework.scheduling.annotation.Scheduled(fixedDelay = 60000)
+    public void clearExpiredOtps() {
+        var now = time.now();
+        otps.values().removeIf(item -> !now.isBefore(item.until()));
+    }
+
+    @Transactional
+    public String oneTimePin(int id, int user) {
+        var booking = lockOwned(id, user);
+        var now = time.now();
+        if (!booking.status().ongoing() || (booking.status() == BookingStatus.CONFIRMED
+                && (now.isBefore(booking.start().minusMinutes(15)) || !now.isBefore(booking.end()))))
+            throw new BusinessException("Chưa đến giờ mở tủ hoặc đơn đã kết thúc.");
+        var code = bookings.code(id).orElseThrow(BookingService::unknownBooking);
+        if (code.attempts() >= MAX_ATTEMPTS) throw new BusinessException("Mã đã bị khóa. Hãy liên hệ quản trị viên.");
+        String pin;
+        do {
+            pin = String.format(Locale.ROOT, "%06d", RANDOM.nextInt(1_000_000));
+        } while (encoder.matches(pin, code.pinHash()));
+        otps.put(code.id(), new OneTime(encoder.encode(pin), now.plusMinutes(3)));
+        return pin;
+    }
+
+    private boolean matchesPin(AccessCode code, String pin, LocalDateTime now) {
+        OneTime otp = otps.get(code.id());
+        if (otp != null && now.isBefore(otp.until()) && encoder.matches(pin, otp.hash()))
+            return otps.remove(code.id(), otp);
+        return encoder.matches(pin, code.pinHash());
+    }
+
     private final LockerDao lockers;
     private final BookingDao bookings;
     private final BankPaymentDao bank;
@@ -170,12 +203,7 @@ public class BookingService {
         if (amount.compareTo(quotedAmount) != 0) {
             throw new BusinessException("Đơn giá đã thay đổi. Vui lòng kiểm tra số tiền mới.");
         }
-        long wholeAmount;
-        try {
-            wholeAmount = amount.longValueExact();
-        } catch (ArithmeticException e) {
-            throw new BusinessException("Thanh toán VietQR yêu cầu số tiền nguyên theo đồng Việt Nam.");
-        }
+        long wholeAmount = dong(amount);
         LocalDateTime expires = now.plusMinutes(BANK_CHECKOUT_MINUTES).truncatedTo(ChronoUnit.SECONDS);
         if (!slot.immediate() && slot.start().isBefore(expires)) {
             expires = slot.start();
@@ -185,7 +213,8 @@ public class BookingService {
         }
         BankPayment payment = new BankPayment(RANDOM.nextLong(1_000_000L, 9_000_000_000_000_000L),
                 user, locker.id(), requestId.toString(), slot.start(), expires, minutes, slot.immediate(),
-                wholeAmount, locker.rate(), locker.overdue(), null, null, null, null, "PENDING");
+                wholeAmount, locker.rate(), locker.overdue(), null, null, null, null, "PENDING",
+                PaymentType.RENTAL, null);
         checkAvailability(locker, new Slot(slot.start(), payment.end(), minutes, slot.immediate()));
         bank.insert(payment);
         return payment;
@@ -206,6 +235,9 @@ public class BookingService {
             return null;
         }
         LocalDateTime now = time.now();
+        if (!latest.rental()) {
+            return settleCharge(latest, now);
+        }
         if (!now.isBefore(latest.end())) {
             bank.finish(latest.code(), "REVIEW", result.paid(), null);
             return null;
@@ -250,6 +282,92 @@ public class BookingService {
     @Transactional(noRollbackFor = BusinessException.InvalidCode.class)
     public void open(int id, int user, String secret, boolean qr) {
         Booking booking = lockOwned(id, user);
+        if (bookings.hasEvent(id, "PICKUP")) throw new BusinessException("Đang lấy đồ. Hãy xác nhận đóng cửa tại tủ.");
+        unlock(booking, user, secret, qr);
+    }
+
+    @Transactional(noRollbackFor = BusinessException.InvalidCode.class)
+    public Locker openAtDoor(int cabinet, int lockerId, Integer qrBooking, String secret) {
+        Locker door = lockedDoor(cabinet, lockerId);
+        requireClosed(cabinet, lockerId);
+        Booking booking = bookings.atDoor(lockerId, time.now()).orElseThrow(BookingService::unavailable);
+        if (qrBooking != null && qrBooking != booking.id()) throw unavailable();
+        unlock(booking, null, secret, qrBooking != null);
+        return door;
+    }
+
+    private Locker lockedDoor(int cabinet, int lockerId) {
+        Locker door = lockers.lock(lockerId).orElseThrow(BookingService::unavailable);
+        if (door.archived() || door.status() == LockerStatus.MAINTENANCE
+                || !Integer.valueOf(cabinet).equals(door.cabinetId()))
+            throw new BusinessException("Hãy kiểm tra lại cụm tủ và ngăn đã chọn.");
+        return door;
+    }
+
+    private void requireClosed(int cabinet, int locker) {
+        if (bookings.openDoors(cabinet).containsKey(locker))
+            throw new BusinessException("Cửa đang mở. Hãy đóng cửa trước khi tiếp tục.");
+    }
+
+    @Transactional
+    public Locker closeDoor(int cabinet, int locker, long opening, boolean collected) {
+        Locker door = lockedDoor(cabinet, locker);
+        if (!Long.valueOf(opening).equals(bookings.openDoors(cabinet).get(locker)))
+            throw new BusinessException("Trạng thái cửa đã thay đổi. Vui lòng kiểm tra lại.");
+        Booking booking = bookings.inUse(locker).orElseThrow(BookingService::unavailable);
+        boolean pickup = bookings.hasEvent(booking.id(), "PICKUP");
+        if (pickup != collected) throw new BusinessException("Hãy kiểm tra đồ đạc trước khi xác nhận đóng cửa trả tủ.");
+        bookings.log(booking.id(), null, "DOOR_CLOSE", "Đã đóng cửa tại bảng điều khiển.", time.now());
+        if (pickup) complete(booking, booking.userId(), BookingStatus.COMPLETED, "CHECK_OUT",
+                "Đã lấy đồ và đóng cửa trả tủ.", time.now());
+        return door;
+    }
+
+    @Transactional(noRollbackFor = BusinessException.InvalidCode.class)
+    public DoorReturn returnAtDoor(int cabinet, int locker, Integer qrBooking, String secret) {
+        Locker door = lockedDoor(cabinet, locker);
+        requireClosed(cabinet, locker);
+        Booking booking = bookings.inUse(locker).orElseThrow(() -> new BusinessException("Ngăn này chưa có phiên thuê đang sử dụng."));
+        if (qrBooking != null && qrBooking != booking.id()) throw new BusinessException("QR không thuộc phiên thuê hiện tại.");
+        var now = time.now();
+        var code = verify(booking, secret, qrBooking != null, false, now);
+        bookings.used(code.id(), now);
+        if (bookings.hasEvent(booking.id(), "PICKUP_PAID")) return pickup(door, booking);
+        BankPayment pending = existingCharge(booking.id(), PaymentType.OVERDUE);
+        if (pending != null || overdueFee(booking, now).signum() > 0)
+            bookings.log(booking.id(), null, "PICKUP_FEE", "Chờ trả phí trước khi lấy đồ tại tủ.", now);
+        if (pending != null) return new DoorReturn(door, pending);
+        BigDecimal fee = overdueFee(booking, now);
+        if (fee.signum() > 0) {
+            int minutes = Math.toIntExact(Duration.between(booking.start(), booking.end()).toMinutes());
+            return new DoorReturn(door, holdCharge(booking, PaymentType.OVERDUE, minutes, fee, now));
+        }
+        return pickup(door, booking);
+    }
+
+    // A background payment check must never open an unattended door.
+    @Transactional
+    public Locker collect(int cabinet, long payment, String token) {
+        var charge = bank.find(payment).filter(p -> p.purpose() == PaymentType.OVERDUE
+                && "BOOKED".equals(p.state()) && p.requestId().equals(token)).orElseThrow(BookingService::unknownBooking);
+        var door = lockedDoor(cabinet, charge.locker());
+        var booking = bookings.inUse(door.id()).filter(b -> charge.targetBooking().equals(b.id()))
+                .orElseThrow(BookingService::unknownBooking);
+        if (!bookings.hasEvent(booking.id(), "PICKUP_PAID") || bookings.hasEvent(booking.id(), "PICKUP")
+                || !time.now().isBefore(charge.expires()))
+            throw new BusinessException("Vui lòng chọn Trả tủ và xác thực lại để lấy đồ.");
+        return pickup(door, booking).door();
+    }
+
+    private DoorReturn pickup(Locker door, Booking booking) {
+        bookings.log(booking.id(), null, "PICKUP", "Đã mở cửa để lấy đồ, chờ xác nhận đóng cửa.", time.now());
+        return new DoorReturn(door, null);
+    }
+
+    public record DoorReturn(Locker door, BankPayment payment) {}
+
+    private void unlock(Booking booking, Integer user, String secret, boolean qr) {
+        int id = booking.id();
         LocalDateTime now = time.now();
         if ((booking.status() != BookingStatus.OPENED && booking.status() != BookingStatus.CONFIRMED)
                 || now.isBefore(booking.start().minusMinutes(15)) || !now.isBefore(booking.end())) {
@@ -257,13 +375,14 @@ public class BookingService {
         }
         if (booking.status() == BookingStatus.CONFIRMED
                 && bookings.occupiedOrClaimable(booking.lockerId(), id, now)) {
-            throw new BusinessException("Tủ đang thuộc phiên thuê trước. Vui lòng thử lại sau khi tủ được trả.");
+            throw new BusinessException("Tủ vẫn thuộc phiên thuê trước. Đến giờ nhận tủ, hệ thống sẽ tìm ngăn cùng cỡ. Hãy xem chi tiết đơn hoặc chọn Báo sự cố.");
         }
         AccessCode code = verify(booking, secret, qr, true, now);
         bookings.opened(id, now);
         lockers.setStatus(booking.lockerId(), LockerStatus.OCCUPIED);
         bookings.used(code.id(), now);
-        bookings.log(id, user, "TEMP_OPEN", qr ? "Đã mô phỏng mở tủ bằng QR." : "Đã mô phỏng mở tủ bằng PIN.", now);
+        bookings.log(id, user, user == null ? "DOOR_OPEN" : "TEMP_OPEN", (user == null ? "Đã mở tại bảng điều khiển bằng " : "Đã mô phỏng mở tủ bằng ")
+                + (qr ? "QR." : "PIN."), now);
     }
 
     public int remainingExtensionHours(Booking booking) {
@@ -271,12 +390,127 @@ public class BookingService {
         return Math.max(0, Math.toIntExact(remaining.toHours()));
     }
 
+    private static long dong(BigDecimal amount) {
+        try {
+            return amount.longValueExact();
+        } catch (ArithmeticException e) {
+            throw new BusinessException("Thanh toán VietQR yêu cầu số tiền nguyên theo đồng Việt Nam.");
+        }
+    }
+
+    // Called after locking the locker. The original booking is never replaced by a charge.
+    private BankPayment holdCharge(Booking booking, PaymentType purpose, int minutes,
+                                   BigDecimal amount, LocalDateTime now) {
+        LocalDateTime expires = now.plusMinutes(BANK_CHECKOUT_MINUTES).truncatedTo(ChronoUnit.SECONDS);
+        if (purpose == PaymentType.EXTENSION && booking.end().isBefore(expires)) {
+            expires = booking.end().truncatedTo(ChronoUnit.SECONDS);
+        }
+        if (expires.isBefore(now.plusMinutes(BANK_MIN_CHECKOUT_MINUTES))) {
+            throw new BusinessException("Cần còn ít nhất một phút để thanh toán gia hạn qua VietQR.");
+        }
+        BankPayment charge = new BankPayment(RANDOM.nextLong(1_000_000L, 9_000_000_000_000_000L),
+                booking.userId(), booking.lockerId(), UUID.randomUUID().toString(), booking.end(),
+                expires, minutes, false, dong(amount), booking.rate(), booking.overdueRate(),
+                null, null, null, null, "PENDING", purpose, booking.id());
+        bank.insert(charge);
+        return charge;
+    }
+
+    private Receipt settleCharge(BankPayment charge, LocalDateTime now) {
+        Booking booking = bookings.find(charge.targetBooking()).orElseThrow(BookingService::unknownBooking);
+        boolean applicable = booking.userId() == charge.user() && booking.lockerId() == charge.locker()
+                && booking.end().equals(charge.start()) && booking.status().inUse();
+        BigDecimal amount = BigDecimal.valueOf(charge.amount());
+        if (charge.purpose() == PaymentType.EXTENSION) {
+            int hours = charge.hours();
+            applicable = applicable && hours > 0 && charge.minutes() == hours * 60
+                    && extensionAllowed(booking, hours, now) && amount.compareTo(charge(booking.rate(), hours)) == 0;
+            if (applicable) {
+                applyExtension(booking, hours, amount, now);
+            }
+        } else {
+            // Honour the fee quoted at PIN confirmation for the lifetime of this QR.
+            applicable = applicable && charge.purpose() == PaymentType.OVERDUE && now.isAfter(booking.end())
+                    && (now.isBefore(charge.expires()) || amount.compareTo(overdueFee(booking, now)) == 0);
+            if (applicable) {
+                bookings.paid(booking.id(), PaymentType.OVERDUE, amount, now);
+                if (bookings.hasEvent(booking.id(), "PICKUP_FEE"))
+                    bookings.log(booking.id(), null, "PICKUP_PAID", "Đã thu phí. Chọn Trả tủ tại màn hình tủ để lấy đồ.", now);
+                else complete(booking, booking.userId(), BookingStatus.COMPLETED, "CHECK_OUT",
+                        "Đã thanh toán phí quá hạn qua payOS và trả tủ.", now);
+            }
+        }
+        bank.finish(charge.code(), applicable ? "BOOKED" : "REVIEW", charge.amount(), applicable ? booking.id() : null);
+        return applicable ? new Receipt(booking.id(), null) : null;
+    }
+
+    private boolean extensionAllowed(Booking booking, int hours, LocalDateTime now) {
+        return booking.status() == BookingStatus.OPENED && now.isBefore(booking.end())
+                && hours <= remainingExtensionHours(booking)
+                && !bookings.overlaps(booking.lockerId(), booking.id(), booking.end(), booking.end().plusHours(hours));
+    }
+
+    private BankPayment existingCharge(int id, PaymentType purpose) {
+        BankPayment current = bank.openCharge(id).orElse(null);
+        // A disputed extension does not change the due time or prevent a separate return.
+        if (current != null && current.extensionUnderReview() && purpose == PaymentType.OVERDUE) {
+            return null;
+        }
+        if (current != null && (!current.pending() || current.purpose() != purpose)) {
+            throw new BusinessException("Hãy kiểm tra giao dịch đang chờ hoặc cần đối soát của đơn này.");
+        }
+        return current;
+    }
+
     @Transactional
-    public void extend(int id, int user, int hours, LocalDateTime quotedEnd) {
+    public BankPayment extend(int id, int user, int hours, LocalDateTime quotedEnd) {
         validHours(hours);
         Booking booking = lockOwned(id, user);
-        if (bank.bankBooking(id)) {
-            throw new BusinessException("Hãy liên hệ quản trị viên để gia hạn đơn thanh toán qua ngân hàng.");
+        return extendLocked(booking, hours, quotedEnd, false);
+    }
+
+    @Transactional(noRollbackFor = BusinessException.InvalidCode.class)
+    public ExtensionAccess previewExtension(int cabinet, int locker, Integer qrBooking, String secret) {
+        requireClosed(cabinet, locker);
+        Locker door = lockedDoor(cabinet, locker);
+        Booking booking = bookings.inUse(locker).orElseThrow(() -> new BusinessException("Ngăn này chưa có phiên thuê đang sử dụng."));
+        if (qrBooking != null && qrBooking != booking.id()) throw new BusinessException("QR không thuộc phiên thuê hiện tại.");
+        var now = time.now();
+        if (!now.isBefore(booking.end())) throw new BusinessException("Đơn đã hết giờ thuê. Hãy chọn Trả tủ.");
+        var code = verify(booking, secret, qrBooking != null, true, now);
+        bookings.used(code.id(), now);
+        int limit = remainingExtensionHours(booking);
+        var pending = existingCharge(booking.id(), PaymentType.EXTENSION);
+        if (pending == null && bank.held(locker)) throw new BusinessException("Ngăn đang có giao dịch khác.");
+        while (limit > 0 && bookings.overlaps(locker, booking.id(), booking.end(), booking.end().plusHours(limit))) limit--;
+        if (limit == 0) throw new BusinessException("Không còn giờ trống để gia hạn. Tổng thời gian thuê tối đa 12 giờ.");
+        return new ExtensionAccess(booking.id(), code.id(), cabinet, locker, booking.end(), booking.rate(), limit,
+                pending == null ? 0 : pending.hours());
+    }
+
+    public record ExtensionAccess(int booking, int code, int cabinet, int locker, LocalDateTime end,
+                                  BigDecimal rate, int limit, int pending) {}
+
+    @Transactional
+    public DoorReturn extendAtDoor(ExtensionAccess access, int hours) {
+        validHours(hours);
+        Locker door = lockedDoor(access.cabinet(), access.locker());
+        requireClosed(access.cabinet(), door.id());
+        Booking booking = bookings.inUse(door.id()).filter(b -> b.id() == access.booking()).orElseThrow(BookingService::unavailable);
+        bookings.code(booking.id()).filter(c -> c.id() == access.code() && c.attempts() < MAX_ATTEMPTS)
+                .orElseThrow(BookingService::unavailable);
+        return new DoorReturn(door, extendLocked(booking, hours, access.end(), true));
+    }
+
+    private BankPayment extendLocked(Booking booking, int hours, LocalDateTime quotedEnd, boolean terminal) {
+        int id = booking.id();
+        if (bookings.hasEvent(id, "PICKUP")) throw new BusinessException("Đang trả tủ, không thể gia hạn.");
+        BankPayment pending = existingCharge(id, PaymentType.EXTENSION);
+        if (pending != null) {
+            if (pending.minutes() != hours * 60 || !pending.start().equals(quotedEnd)) {
+                throw new BusinessException("Đơn đã có yêu cầu gia hạn khác đang chờ thanh toán.");
+            }
+            return pending;
         }
         if (bank.held(booking.lockerId())) {
             throw new BusinessException("Tủ đang có giao dịch thanh toán. Vui lòng thử gia hạn sau.");
@@ -291,14 +525,21 @@ public class BookingService {
         if (hours > remainingExtensionHours(booking)) {
             throw new BusinessException("Tổng thời lượng thuê sau gia hạn tối đa là 12 giờ.");
         }
-        LocalDateTime newEnd = booking.end().plusHours(hours);
-        if (bookings.overlaps(booking.lockerId(), id, booking.end(), newEnd)) {
+        if (bookings.overlaps(booking.lockerId(), id, booking.end(), booking.end().plusHours(hours))) {
             throw new BusinessException("Đã có đơn đặt trong khung giờ gia hạn này.");
         }
         BigDecimal fee = charge(booking.rate(), hours);
-        bookings.paid(id, PaymentType.EXTENSION, fee, now);
-        bookings.extend(booking, newEnd, fee, now);
-        bookings.log(id, user, "EXTENSION", "Đã gia hạn thêm " + hours + " giờ.", now);
+        if (terminal || bank.bankBooking(id)) {
+            return holdCharge(booking, PaymentType.EXTENSION, hours * 60, fee, now);
+        }
+        applyExtension(booking, hours, fee, now);
+        return null;
+    }
+
+    private void applyExtension(Booking booking, int hours, BigDecimal fee, LocalDateTime now) {
+        bookings.paid(booking.id(), PaymentType.EXTENSION, fee, now);
+        bookings.extend(booking, booking.end().plusHours(hours), fee, now);
+        bookings.log(booking.id(), booking.userId(), "EXTENSION", "Đã gia hạn thêm " + hours + " giờ.", now);
     }
 
     public boolean canCancel(Booking booking, LocalDateTime now) {
@@ -322,36 +563,44 @@ public class BookingService {
     }
 
     @Transactional(noRollbackFor = BusinessException.InvalidCode.class)
-    public BigDecimal checkout(int id, int user, String pin, BigDecimal approvedFee) {
+    public BankPayment checkout(int id, int user, String pin, BigDecimal approvedFee) {
         Booking booking = lockOwned(id, user);
         LocalDateTime now = time.now();
         if (booking.status() == BookingStatus.COMPLETED) {
-            return BigDecimal.ZERO;
+            return null;
         }
         if (!booking.status().inUse()) {
             throw new BusinessException("Đơn này chưa mở tủ hoặc đã kết thúc.");
+        }
+        Locker door = lockers.lock(booking.lockerId()).orElseThrow(BookingService::unavailable);
+        if (door.cabinetId() != null) requireClosed(door.cabinetId(), door.id());
+        if (bookings.hasEvent(id, "PICKUP_PAID"))
+            throw new BusinessException("Đã thu phí. Chọn Trả tủ tại màn hình tủ để lấy đồ.");
+        BankPayment pending = existingCharge(id, PaymentType.OVERDUE);
+        if (pending != null) {
+            return pending;
         }
         AccessCode code = verify(booking, pin, false, false, now);
         bookings.used(code.id(), now);
 
         BigDecimal fee = overdueFee(booking, now);
-        if (fee.signum() > 0 && bank.bankBooking(id)) {
-            complete(booking, user, BookingStatus.COMPLETED, "CHECK_OUT",
-                    "Đã trả tủ. Phí quá hạn " + fee.toPlainString() + " VND cần đối soát với quản trị viên.", now);
-            return BigDecimal.ZERO;
-        }
         if (fee.signum() > 0) {
             if (approvedFee == null || fee.compareTo(approvedFee) != 0) {
-                return fee;
+                throw new BusinessException("Phí quá hạn đã thay đổi. Vui lòng kiểm tra lại trước khi trả tủ.");
+            }
+            if (bank.bankBooking(id)) {
+                int minutes = Math.toIntExact(Duration.between(booking.start(), booking.end()).toMinutes());
+                return holdCharge(booking, PaymentType.OVERDUE, minutes, fee, now);
             }
             bookings.paid(id, PaymentType.OVERDUE, fee, now);
         }
         complete(booking, user, BookingStatus.COMPLETED, "CHECK_OUT", "Đã mô phỏng mở khóa và trả tủ.", now);
-        return BigDecimal.ZERO;
+        return null;
     }
 
     public BigDecimal overdueFee(Booking booking, LocalDateTime now) {
-        if (!now.isAfter(booking.end().plusMinutes(OVERDUE_GRACE_MINUTES))) {
+        if (!now.isAfter(booking.end().plusMinutes(OVERDUE_GRACE_MINUTES))
+                || bookings.hasEvent(booking.id(), "PICKUP_PAID") || bookings.hasEvent(booking.id(), "PICKUP")) {
             return BigDecimal.ZERO;
         }
         long millis = Duration.between(booking.end(), now).toMillis();
@@ -422,13 +671,20 @@ public class BookingService {
     private Booking lockOwned(int id, int user) {
         Booking found = owned(id, user);
         lockers.lock(found.lockerId()).orElseThrow(BookingService::unavailable);
-        return owned(id, user);
+        return lockedSnapshot(found);
     }
 
     private Booking lockBooking(int id) {
         Booking found = bookings.find(id).orElseThrow(BookingService::unknownBooking);
         lockers.lock(found.lockerId()).orElseThrow(BookingService::unavailable);
-        return bookings.find(id).orElseThrow(BookingService::unknownBooking);
+        return lockedSnapshot(found);
+    }
+
+    private Booking lockedSnapshot(Booking found) {
+        Booking current = bookings.find(found.id()).orElseThrow(BookingService::unknownBooking);
+        if (current.lockerId() != found.lockerId())
+            throw new BusinessException("Ngăn của bạn vừa thay đổi. Hãy xem lại chi tiết đơn thuê.");
+        return current;
     }
 
     private AccessCode verify(Booking booking, String secret, boolean qr, boolean checkExpiry, LocalDateTime now) {
@@ -442,7 +698,7 @@ public class BookingService {
         boolean matches = qr
                 ? secret.length() == 36 && MessageDigest.isEqual(digest(secret).getBytes(StandardCharsets.US_ASCII),
                         code.qrHash().getBytes(StandardCharsets.US_ASCII))
-                : secret.matches("[0-9]{6}") && encoder.matches(secret, code.pinHash());
+                : secret.matches("[0-9]{6}") && matchesPin(code, secret, now);
         if (!matches) {
             bookings.failed(code.id());
             int tries = MAX_ATTEMPTS - code.attempts() - 1;

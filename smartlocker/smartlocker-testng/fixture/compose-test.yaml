@@ -1,0 +1,56 @@
+services:
+  db:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_PID: Developer
+      MSSQL_SA_PASSWORD: ${SL_TEST_DB:?Missing test password}
+    volumes:
+      - type: tmpfs
+        target: /var/opt/mssql
+        tmpfs:
+          mode: 01777
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -b -Q 'SELECT 1' > /dev/null"]
+      interval: 5s
+      timeout: 5s
+      start_period: 25s
+      retries: 15
+  db-init:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      MSSQL_SA_PASSWORD: ${SL_TEST_DB:?Missing test password}
+    entrypoint: ["/bin/bash", "-ec", "exec /opt/mssql-tools18/bin/sqlcmd -S db -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -b -i /db/create-database.sql"]
+    volumes:
+      - ${SL_TEST_SCHEMA:?Missing schema}:/db/create-database.sql:ro
+  app:
+    image: tomcat:10.1-jdk21-temurin
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:0:8080"
+    environment:
+      SMARTLOCKER_DB_URL: "jdbc:sqlserver://db:1433;databaseName=SmartLocker;encrypt=true;trustServerCertificate=true"
+      SMARTLOCKER_DB_USER: sa
+      SMARTLOCKER_DB_PASSWORD: ${SL_TEST_DB:?Missing test password}
+      SMARTLOCKER_ADMIN_EMAIL: admin@smartlocker.local
+      SMARTLOCKER_ADMIN_PASSWORD: ${SL_TEST_LOGIN:?Missing test login}
+      SMARTLOCKER_SEED_DEMO: "false"
+
+      SPRING_PROFILES_ACTIVE: selenium-local
+      SL_TEST_DAY: ${SL_TEST_DAY:?Missing day}
+      SMARTLOCKER_PAYMENT_MODE: demo
+
+
+
+    volumes:
+      - type: bind
+        source: ${SL_TEST_WAR:?Missing WAR}
+        target: /usr/local/tomcat/webapps/smartlocker.war
+        read_only: true
+        bind:
+          create_host_path: false

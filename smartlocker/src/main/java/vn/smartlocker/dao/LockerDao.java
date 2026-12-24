@@ -1,5 +1,8 @@
 package vn.smartlocker.dao;
 
+import org.springframework.context.ApplicationEventPublisher;
+import vn.smartlocker.config.LockerSocket.Change;
+
 import java.math.BigDecimal;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -35,7 +38,12 @@ public class LockerDao {
 
     private final JdbcTemplate db;
 
-    public LockerDao(JdbcTemplate db) { this.db = db; }
+    private final ApplicationEventPublisher events;
+
+    public LockerDao(JdbcTemplate db, ApplicationEventPublisher events) {
+        this.db = db;
+        this.events = events;
+    }
 
     public List<Area> areas() {
         return db.query("SELECT area_id, area_name, address FROM dbo.Areas ORDER BY area_name",
@@ -120,6 +128,7 @@ public class LockerDao {
     }
 
     public int insert(int area, int type, String code, String status, Integer cabinet, Integer position) {
+        events.publishEvent(new Change());
         return db.queryForObject("""
                 INSERT dbo.Lockers (area_id, type_id, locker_code, status, cabinet_id, cabinet_position)
                 OUTPUT inserted.locker_id VALUES (?, ?, ?, ?, ?, ?)
@@ -127,6 +136,7 @@ public class LockerDao {
     }
 
     public void update(int id, int area, int type, String code, String status, Integer cabinet, Integer position) {
+        events.publishEvent(new Change());
         db.update("""
                 UPDATE dbo.Lockers SET area_id = ?, type_id = ?, locker_code = ?, status = ?,
                     cabinet_id = ?, cabinet_position = ?
@@ -144,12 +154,17 @@ public class LockerDao {
     }
 
     public void archive(int id) {
+        events.publishEvent(new Change());
         db.update("UPDATE dbo.Lockers SET archived = 1 WHERE locker_id = ?", id);
     }
 
-    public int rates(int id, BigDecimal price, BigDecimal overdue) {
-        return db.update("UPDATE dbo.LockerTypes SET price_per_hour = ?, overdue_per_hour = ? WHERE type_id = ?",
-                price, overdue, id);
+    public int updateRate(int id, BigDecimal previous, BigDecimal price) {
+        int updated = db.update("""
+                UPDATE dbo.LockerTypes SET price_per_hour = ?
+                WHERE type_id = ? AND price_per_hour = ?
+                """, price, id, previous);
+        if (updated == 1) events.publishEvent(new Change());
+        return updated;
     }
 
     public void newArea(String name, String address) {
